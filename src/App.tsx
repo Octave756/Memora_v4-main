@@ -10,6 +10,7 @@ import LoginPage from './components/shared/LoginPage';
 import DashboardSelectorModal from './components/shared/DashboardSelectorModal';
 import AcknowledgeModal from './components/shared/AcknowledgeModal';
 import ReminderBanner from './components/shared/ReminderBanner';
+import DebugHelpers from './components/shared/DebugHelpers';
 // ReminderBanner removed per user's request: do not show upcoming reminders
 
 const App: React.FC = () => {
@@ -192,32 +193,39 @@ const App: React.FC = () => {
         const tid = window.setTimeout(async () => {
           try {
             console.log(`Reminder due (timer): ${reminder.title}`);
-            // Mark notified in app state first to prevent re-scheduling
-            dispatch({ type: 'MARK_REMINDER_NOTIFIED', payload: reminder.id });
-
             // Play audible alert regardless of current view
             const audioEl = soundService.playReminderAlert();
 
-            // Only show a visible notification popup when the current view is PATIENT
+            // Decide whether to mark as notified immediately. If the patient view is active,
+            // we want the in-app ReminderBanner to render so the patient sees the popup. Do
+            // NOT mark notified yet in that case; let the banner handlers mark it when the
+            // patient interacts (Dismiss/Complete/Snooze). For other views mark it to avoid
+            // duplicate scheduling.
+            const isPatientView = (currentViewRef.current === ViewMode.PATIENT);
+            if (!isPatientView) {
+              // For caregiver/family views, mark notified so it won't re-appear in the patient view
+              dispatch({ type: 'MARK_REMINDER_NOTIFIED', payload: reminder.id });
+            }
+
+            // Only show a visible browser/native notification popup when the current view is PATIENT
             try {
-              const isPatientView = (currentViewRef.current === ViewMode.PATIENT);
               if (isPatientView) {
                 let webNotification: any = null;
-                  // Ensure we have permission to show a web notification. Request if necessary.
-                  try {
-                    const perm = await localNotifications.requestPermission();
-                    console.debug('[App] notification permission result', perm);
-                    if (perm !== 'granted') {
-                      console.warn('[App] notification permission not granted, skipping visible notification');
-                    } else {
-                      const res = await localNotifications.schedule({ id: Date.now(), title: reminder.title, body: reminder.title });
-                      if (res && typeof (res as any).close === 'function') {
-                        webNotification = res;
-                      }
+                // Ensure we have permission to show a web notification. Request if necessary.
+                try {
+                  const perm = await localNotifications.requestPermission();
+                  console.debug('[App] notification permission result', perm);
+                  if (perm !== 'granted') {
+                    console.warn('[App] notification permission not granted, skipping visible notification');
+                  } else {
+                    const res = await localNotifications.schedule({ id: Date.now(), title: reminder.title, body: reminder.title });
+                    if (res && typeof (res as any).close === 'function') {
+                      webNotification = res;
                     }
-                  } catch (e) {
-                    console.warn('Error requesting permission or scheduling notification', e);
                   }
+                } catch (e) {
+                  console.warn('Error requesting permission or scheduling notification', e);
+                }
 
                 if (audioEl && webNotification) {
                   const onEnded = () => {
@@ -227,6 +235,11 @@ const App: React.FC = () => {
                   audioEl.addEventListener('ended', onEnded);
                   try { webNotification.onclick = () => { try { webNotification.close && webNotification.close(); } catch (e) { /* ignore */ } }; } catch (e) { /* ignore */ }
                 }
+                // Force a small state update so the Patient view re-evaluates reminders
+                // and renders the in-app ReminderBanner immediately.
+                try {
+                  dispatch({ type: 'REMINDER_TRIGGERED', payload: reminder.id });
+                } catch (e) { /* ignore */ }
               }
             } catch (e) {
               console.warn('Error showing notification (view gating)', e);
@@ -357,6 +370,8 @@ const App: React.FC = () => {
         }
         return null;
       })()}
+  {/* Debug helpers available only in devMode */}
+  <DebugHelpers />
       
       <div className="container mx-auto max-w-lg p-2 sm:p-4">
         {renderView()}

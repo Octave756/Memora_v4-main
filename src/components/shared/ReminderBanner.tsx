@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Reminder } from '../../types';
 import soundService from '../../services/soundService';
 import localNotifications from '../../services/localNotifications';
@@ -30,7 +31,6 @@ const ReminderBanner: React.FC<{ reminder: Reminder; status: 'upcoming' | 'due' 
   };
 
   const snooze = () => {
-    // Snooze by 5 minutes: compute new time string
     const now = new Date();
     now.setMinutes(now.getMinutes() + 5);
     const hh = now.getHours().toString().padStart(2, '0');
@@ -40,14 +40,14 @@ const ReminderBanner: React.FC<{ reminder: Reminder; status: 'upcoming' | 'due' 
     dispatch({ type: 'MARK_REMINDER_NOTIFIED', payload: reminder.id });
   };
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (status === 'due') {
       notifyNow();
     }
   }, [status]);
 
-  return (
-    <div className="fixed top-4 left-1/2 transform -translate-x-1/2 z-50 w-full max-w-lg px-4">
+  const content = (
+    <div className="fixed top-4 left-1/2 transform -translate-x-1/2 z-[99999] w-full max-w-lg px-4 pointer-events-auto">
       <div className="bg-slate-800/95 border border-slate-700 rounded-lg shadow-lg p-3 flex items-start gap-3">
         <div className="flex-1">
           <div className="flex items-center justify-between">
@@ -65,6 +65,12 @@ const ReminderBanner: React.FC<{ reminder: Reminder; status: 'upcoming' | 'due' 
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(content, document.body);
+  }
+
+  return content;
 };
 
 export default ReminderBanner;

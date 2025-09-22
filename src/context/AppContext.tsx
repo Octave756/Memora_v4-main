@@ -64,6 +64,15 @@ const initialState: AppState = {
 
 const appReducer = (state: AppState, action: AppActionAll): AppState => {
   switch (action.type) {
+    case 'REMINDER_TRIGGERED':
+      // Small state flip to force consumers to re-evaluate reminder state when a
+      // reminder fires. Payload is { id }
+      return {
+        ...state,
+        // Append a tiny event to eventLog so components reading state will update.
+        eventLog: [{ id: `reminder-trigger-${action.payload}`, text: `Reminder triggered ${action.payload}`, timestamp: new Date().toLocaleString(), icon: 'reminder' }, ...state.eventLog]
+      };
+
     case 'COMPLETE_REMINDER':
       const completedReminder = state.reminders.find(r => r.id === action.payload);
       const newCompleteEvent: EventLogItem = {

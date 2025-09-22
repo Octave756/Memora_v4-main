@@ -1,17 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
 import MicrophoneIcon from '../icons/MicrophoneIcon';
+import * as recorder from '../../services/recorder';
 
 interface VoiceRecorderProps {
   onNewMessage: (audioUrl: string, duration: number) => void;
   disabled?: boolean;
 }
 
-const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onNewMessage, disabled = false }) => {
+const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onNewMessage, disabled = false }: VoiceRecorderProps) => {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timerIntervalRef = useRef<number | null>(null);
   const [micPermission, setMicPermission] = useState<'prompt' | 'granted' | 'denied'>('prompt');
   const [supportedMimeType, setSupportedMimeType] = useState<string>('');
 
@@ -59,12 +60,12 @@ const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onNewMessage, disabled = 
   const startRecording = async () => {
     // If running in Capacitor native, request RECORD_AUDIO permission first
     try {
-      const isCapacitor = typeof (window as any).Capacitor !== 'undefined' && (window as any).Capacitor.isNativePlatform && (window as any).Capacitor.isNativePlatform();
+      const cap = (window as any).Capacitor;
+      const isCapacitor = !!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform());
       if (isCapacitor) {
         try {
-          // dynamic import to avoid runtime errors on web
-          const mod: any = await import('@capacitor/core');
-          const Permissions = mod?.Permissions || mod?.Plugins?.Permissions;
+          // Use runtime Capacitor object to request permissions when available
+          const Permissions = cap?.Plugins?.Permissions || cap?.Permissions;
           if (Permissions && typeof Permissions.request === 'function') {
             const res = await Permissions.request({ name: 'microphone' as any });
             if (res && res.state === 'denied') {
@@ -84,14 +85,35 @@ const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onNewMessage, disabled = 
         return;
     }
     
+    // Ensure we have a supported mime type for MediaRecorder
     if (!supportedMimeType) {
-        alert("Sorry, your browser doesn't support audio recording.");
-        return;
+      console.warn('No supported mime type detected for MediaRecorder; attempting native or default web flow.');
     }
 
     try {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream, { mimeType: supportedMimeType });
+      // If a native plugin is available, prefer native recording for reliability on devices
+      if (recorder.isNativeRecordingAvailable && recorder.isNativeRecordingAvailable()) {
+        const n = await recorder.startNativeRecording();
+        if (!n.success) throw new Error(n.error || 'Native start failed');
+        // Start a timer to track duration even for native recording
+        timerIntervalRef.current = window.setInterval(() => setRecordingTime((p: number) => p + 1), 1000);
+        setIsRecording(true);
+        setRecordingTime(0);
+        return;
+      }
+
+      // Fallback to web recording flow
+      const startRes = await recorder.startRecording(supportedMimeType);
+      if (!startRes.success) {
+        throw new Error(startRes.error || 'Failed to start recording');
+      }
+
+      const stream = (startRes as any).stream as MediaStream | undefined;
+      if (!stream) {
+        throw new Error('No media stream available from recorder');
+      }
+
+      const mediaRecorder = new MediaRecorder(stream, { mimeType: supportedMimeType || undefined });
       mediaRecorderRef.current = mediaRecorder;
       chunksRef.current = [];
 
@@ -101,50 +123,28 @@ const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onNewMessage, disabled = 
         }
       };
 
-      mediaRecorder.onstop = () => {
-        const audioBlob = new Blob(chunksRef.current, { type: supportedMimeType });
-
-        if (audioBlob.size === 0) {
-            console.warn("Recording was too short or failed, resulting in an empty audio file.");
+      mediaRecorder.onstop = async () => {
+        // Use recorder service to convert chunks to a playable URL/data
+        const stopRes = await recorder.stopRecordingWebFlow(chunksRef.current, supportedMimeType || 'audio/webm', recordingTime);
+        if (stopRes.success && stopRes.dataUrl) {
+          onNewMessage(stopRes.dataUrl, stopRes.duration || recordingTime);
         } else {
-            // Convert to base64 data URL so other clients (and deployments) can
-            // play the audio even when the original blob URL is not available.
-            const reader = new FileReader();
-            reader.onload = () => {
-              const result = reader.result as string | null;
-              if (result) {
-                onNewMessage(result, recordingTime);
-              } else {
-                // Fallback: create an object URL if read fails
-                try {
-                  const audioUrl = URL.createObjectURL(audioBlob);
-                  onNewMessage(audioUrl, recordingTime);
-                } catch (e) {
-                  console.warn('Failed to create audio URL for recorded blob', e);
-                }
-              }
-            };
-            reader.onerror = (e) => {
-              console.warn('Failed to read recorded audio blob as data URL', e);
-              try {
-                const audioUrl = URL.createObjectURL(audioBlob);
-                onNewMessage(audioUrl, recordingTime);
-              } catch (err) {
-                console.warn('Failed to create object URL as fallback', err);
-              }
-            };
-            reader.readAsDataURL(audioBlob);
+          console.warn('Recording stopped but failed to produce usable audio', stopRes.error);
         }
 
         // Clean up the stream tracks
-        stream.getTracks().forEach(track => track.stop());
+        try {
+          stream.getTracks().forEach(track => track.stop());
+        } catch (e) {
+          // ignore
+        }
       };
 
       mediaRecorder.start();
       setIsRecording(true);
       setRecordingTime(0);
-      timerIntervalRef.current = setInterval(() => {
-        setRecordingTime(prevTime => prevTime + 1);
+      timerIntervalRef.current = window.setInterval(() => {
+        setRecordingTime((prevTime: number) => prevTime + 1);
       }, 1000);
     } catch (error) {
       console.error("Error starting recording:", error);
@@ -157,12 +157,26 @@ const VoiceRecorder: React.FC<VoiceRecorderProps> = ({ onNewMessage, disabled = 
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-      mediaRecorderRef.current.stop();
+    // If native recording was used, stop via plugin
+    if (recorder.isNativeRecordingAvailable && recorder.isNativeRecordingAvailable()) {
+      (async () => {
+        const res = await recorder.stopNativeRecording();
+        if (res.success && res.dataUrl) {
+          onNewMessage(res.dataUrl, res.duration || recordingTime);
+        } else {
+          console.warn('Native recording stopped but no usable audio returned', res.error);
+        }
+      })();
+    } else {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.stop();
+      }
     }
+
     setIsRecording(false);
     if (timerIntervalRef.current) {
-      clearInterval(timerIntervalRef.current);
+      clearInterval(timerIntervalRef.current as number);
+      timerIntervalRef.current = null;
     }
   };
 

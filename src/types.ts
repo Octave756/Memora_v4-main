@@ -92,7 +92,8 @@ export type AppAction =
   | { type: 'ADD_VOICE_MESSAGE'; payload: VoiceMessage }
   | { type: 'UPDATE_VOICE_MESSAGE_DURATION'; payload: { id: string; duration: number } }
   | { type: 'ACKNOWLEDGE_ALERTS' }
-  | { type: 'MARK_REMINDER_NOTIFIED'; payload: string };
+  | { type: 'MARK_REMINDER_NOTIFIED'; payload: string }
+  | { type: 'REMINDER_TRIGGERED'; payload: string };
 
 // UI actions
 export type UIAction =

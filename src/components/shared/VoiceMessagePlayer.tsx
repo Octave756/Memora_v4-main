@@ -235,7 +235,22 @@ const VoiceMessagePlayer: React.FC<VoiceMessagePlayerProps> = ({ message }) => {
                 </div>
 
                 <div className="flex items-center gap-2 mt-3">
-                    <audio ref={audioRef} src={message.audioUrl} preload="metadata" />
+                    {/* Convert native file paths to web-accessible URLs when running in Capacitor */}
+                    <audio
+                      ref={audioRef}
+                      src={(() => {
+                        try {
+                          const Cap: any = (window as any).Capacitor;
+                          if (Cap && typeof Cap.convertFileSrc === 'function' && message.audioUrl && (message.audioUrl.startsWith('file:') || message.audioUrl.startsWith('/') || message.audioUrl.startsWith('content:') || message.audioUrl.includes('android_asset')) ) {
+                            return Cap.convertFileSrc(message.audioUrl);
+                          }
+                        } catch (e) {
+                          // ignore and fall back to original
+                        }
+                        return message.audioUrl;
+                      })()}
+                      preload="metadata"
+                    />
                     <button onClick={togglePlay} className="flex-shrink-0 text-white bg-slate-600/50 hover:bg-slate-600/80 rounded-full p-2">
                         {isPlaying ? <PauseIcon className="w-5 h-5" /> : <PlayIcon className="w-5 h-5" />}
                     </button>

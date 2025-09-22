@@ -1,6 +1,9 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { getAICompanionChatResponse, isGeminiConfigured, missingApiKeyError } from '../../services/geminiService';
 import MicrophoneIcon from '../icons/MicrophoneIcon';
+import speechRecognition from '../../services/speechRecognition';
+import { useAppContext } from '../../context/AppContext';
+import sttService from '../../services/sttService';
 
 
 // fix: Add types for browser-specific Speech Recognition API
@@ -66,36 +69,113 @@ const AICompanion: React.FC<AICompanionProps> = ({ onBack }) => {
 
   // Set up speech recognition
   useEffect(() => {
-    const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRecognitionAPI) {
-        setSupportsSpeech(true);
+    const hasWeb = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const isNative = speechRecognition.isNativePlatform();
+    setSupportsSpeech(!!hasWeb || isNative);
+
+    // For web keep existing recognitionRef behavior for continuous UX
+    if (hasWeb) {
+      const SpeechRecognitionAPI = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      try {
         const recognition = new SpeechRecognitionAPI();
         recognition.continuous = false;
         recognition.lang = 'en-US';
         recognition.interimResults = false;
         recognition.onstart = () => setIsListening(true);
-        recognition.onend = () => {
-          setIsListening(false);
-          setSendTranscriptOnEnd(true); // Trigger sending the message
-        };
+        recognition.onend = () => { setIsListening(false); setSendTranscriptOnEnd(true); };
         recognition.onresult = (event: any) => setInput(event.results[event.results.length - 1][0].transcript);
-        recognition.onerror = (event: any) => { console.error("Speech recognition error:", event.error); setIsListening(false); };
+        recognition.onerror = (event: any) => { console.error('Speech recognition error:', event.error); setIsListening(false); };
         recognitionRef.current = recognition;
-    } else {
-        setSupportsSpeech(false);
+      } catch (e) {
+        // ignore
+      }
     }
 
     return () => {
-        if (recognitionRef.current) recognitionRef.current.stop();
+      if (recognitionRef.current) recognitionRef.current.stop && recognitionRef.current.stop();
     };
   }, []);
 
 
-  const handleListen = () => {
-      if (!recognitionRef.current) return alert("Sorry, your browser doesn't support voice recognition.");
-      if (isListening) recognitionRef.current.stop();
-      else { setInput(''); recognitionRef.current.start(); }
+  const { dispatch } = useAppContext();
+
+  const handleListen = async () => {
+    // Native-priority: prefer native speech recognition plugin. If unavailable,
+    // prefer native recorder plugin as a fallback (more reliable on devices).
+    try {
+      if (speechRecognition.isNativePlatform()) {
+        const Cap: any = (window as any).Capacitor;
+        // Try native speech recognition plugin first
+        if (Cap?.Plugins?.SpeechRecognition && typeof Cap.Plugins.SpeechRecognition.startListening === 'function') {
+          const res = await speechRecognition.startListeningOnce();
+          if (res.success && res.transcript) {
+            setInput(res.transcript);
+            setSendTranscriptOnEnd(true);
+            return;
+          }
+          // fallthrough to recorder if speech plugin didn't return transcript
+        }
+
+        // If no native speech plugin, try native recorder plugin
+        const recorder = await import('../../services/recorder');
+        if (recorder && typeof recorder.isNativeRecordingAvailable === 'function' && recorder.isNativeRecordingAvailable()) {
+          // If already listening and native recorder is active, stop it
+          if (isListening) {
+            const stopRes = await recorder.stopNativeRecording();
+            setIsListening(false);
+              if (stopRes.success && stopRes.dataUrl) {
+                // Always attempt transcription and send transcript to AI companion.
+                try {
+                  const tr = await sttService.transcribeFromDataUrl(stopRes.dataUrl);
+                  if (tr.success && tr.transcript) {
+                    // Put transcript into input and send to AI companion
+                    setInput(tr.transcript);
+                    setSendTranscriptOnEnd(true);
+                  } else {
+                    // Do not save audio as a voice message — inform the user and abort.
+                    setInput('');
+                    alert('Sorry, I could not transcribe your recording. Please try again.');
+                  }
+                } catch (e) {
+                  console.warn('STT transcription failed', e);
+                  setInput('');
+                  alert('Sorry, transcription failed. Please try again.');
+                }
+              } else {
+                alert('Native recording stopped but no audio returned: ' + (stopRes.error || 'unknown'));
+              }
+            return;
+          }
+
+          // start native recording UI-less
+          const startRes = await recorder.startNativeRecording();
+          if (!startRes.success) {
+            alert('Failed to start native recording: ' + (startRes.error || 'unknown'));
+            return;
+          }
+          // Notify UI that we're listening
+          setIsListening(true);
+          // Wait for user interaction to stop via the same button
+          return;
+        }
+      }
+    } catch (e) {
+      console.warn('Native listen attempt failed', e);
+    }
+
+    // Web fallback: use existing recognitionRef behavior
+    if (!recognitionRef.current) return alert("Sorry, your browser doesn't support voice recognition.");
+    if (isListening) recognitionRef.current.stop();
+    else { setInput(''); recognitionRef.current.start(); }
   };
+
+  // Enhanced: when stopping we need to handle native recorder stop
+  useEffect(() => {
+    if (!speechRecognition.isNativePlatform()) return;
+    // If we stopped listening and the device was using native recorder, attempt to stop it
+    if (!isListening) return;
+    // Nothing else here; actual stop handled by pressing the mic button again which toggles isListening
+  }, [isListening]);
 
   return (
     <div className="relative p-4 sm:p-6 bg-slate-900/70 backdrop-blur-xl border border-slate-700/50 rounded-3xl shadow-2xl h-[95vh] flex flex-col">
@@ -152,7 +232,7 @@ const AICompanion: React.FC<AICompanionProps> = ({ onBack }) => {
           onChange={(e) => setInput(e.target.value)}
           onKeyPress={(e) => e.key === 'Enter' && handleSend()}
           placeholder={isListening ? 'Listening...' : "Type a message..."}
-          className="flex-grow px-4 py-3 bg-slate-800/70 border border-slate-700 rounded-full text-white placeholder-slate-400 focus:outline-none focus:border-slate-600 focus:ring-1 focus:ring-slate-600 transition-colors disabled:bg-slate-800/40 disabled:cursor-not-allowed"
+          className="flex-grow min-w-0 px-4 py-3 bg-slate-800/70 border border-slate-700 rounded-full text-white placeholder-slate-400 focus:outline-none focus:border-slate-600 focus:ring-1 focus:ring-slate-600 transition-colors disabled:bg-slate-800/40 disabled:cursor-not-allowed"
           disabled={isLoading || isListening || !isGeminiConfigured}
         />
         {supportsSpeech && recognitionRef.current && (

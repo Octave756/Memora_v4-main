@@ -237,6 +237,39 @@ npx cap sync
 3.  Click the **"locate"** link in the notification to open the folder containing your brand new APK file. It's usually found in `android/app/build/outputs/apk/debug/app-debug.apk`.
 4.  You can now transfer this `app-debug.apk` file to your Android phone and install it.
 
+## Native / Android notes: Reliable audio recording
+
+If you build an APK with Capacitor, relying on the WebView's `getUserMedia`/`MediaRecorder` can be fragile. For a reliable microphone input on Android, install a native Capacitor recording plugin and use the JS hooks provided in `src/services/recorder.ts`.
+
+Recommended plugin: `@capacitor-community/voice-recorder` (or another maintained/native plugin).
+
+Install and sync:
+
+```bash
+npm install @capacitor-community/voice-recorder
+npx cap sync android
+```
+
+Ensure Android manifest contains:
+
+```xml
+<uses-permission android:name="android.permission.RECORD_AUDIO" />
+```
+
+Request runtime permission before starting recording (the app already attempts this via Capacitor Permissions when available):
+
+```ts
+const Cap: any = (window as any).Capacitor;
+if (Cap && Cap.Plugins?.Permissions) {
+    await Cap.Plugins.Permissions.request({ name: 'microphone' });
+}
+```
+
+The repository includes `src/services/recorder.ts` which contains stubbed helpers `startNativeRecording` and `stopNativeRecording` that attempt to call common plugin shapes. After installing a plugin, adapt that file to match the plugin's API if needed.
+
+If you'd like, I can wire the specific plugin's API into `recorder.ts` — tell me which plugin to target and I'll update the JS code accordingly (you'll still need to run the CLI install/sync and rebuild locally).
+
+
 ---
 
 ## Detailed Capacitor Android build (explicit commands & versions)
